@@ -19,6 +19,14 @@ from pathlib import Path
 VIDEO_EXTS = [".mkv", ".mp4", ".avi"]
 
 
+def _to_container_path(fixture_root: Path, host_media_root: Path, container_media_root: str) -> str:
+    """Translate host fixture path to container-visible path when possible."""
+    if fixture_root.is_relative_to(host_media_root):
+        rel = fixture_root.relative_to(host_media_root)
+        return str((Path(container_media_root) / rel).as_posix())
+    return str(fixture_root)
+
+
 def _request_json(url: str, method: str = "GET", payload: dict | None = None, timeout: int = 15):
     data = None
     headers = {"Content-Type": "application/json"}
@@ -79,14 +87,19 @@ def run_benchmark(args):
     api_base = args.api_base.rstrip("/")
     run_id = "".join(random.choices(string.ascii_lowercase + string.digits, k=6))
     fixture_root = Path(args.fixture_root).resolve() / f"bench_{run_id}"
+    host_media_root = Path(args.host_media_root).resolve()
+    library_path = _to_container_path(fixture_root, host_media_root, args.container_media_root)
     library_name = f"Benchmark Library {run_id}"
 
     print(f"[1/5] Creating synthetic fixture at {fixture_root}")
     _make_movie_fixture(fixture_root, args.files, args.file_size_kb)
 
+    print(f"      Host fixture path      : {fixture_root}")
+    print(f"      Container library path : {library_path}")
+
     payload = {
         "name": library_name,
-        "path": str(fixture_root),
+        "path": library_path,
         "type": "movie",
         "language": "en",
     }
@@ -131,6 +144,7 @@ def run_benchmark(args):
                 "files_per_sec": round(throughput, 3),
                 "library_name": library_name,
                 "fixture_root": str(fixture_root),
+                "library_path": library_path,
                 "task": task,
             }
             out_path = Path(args.output_json).resolve()
@@ -151,6 +165,8 @@ def parse_args():
     parser.add_argument("--api-base", default="http://localhost:8000", help="API base URL")
     parser.add_argument("--files", type=int, default=300, help="Number of synthetic files")
     parser.add_argument("--file-size-kb", type=int, default=4, help="Size of each synthetic file in KB")
+    parser.add_argument("--host-media-root", default="./media", help="Host media root mounted into container")
+    parser.add_argument("--container-media-root", default="/media", help="Container path corresponding to host media root")
     parser.add_argument("--fixture-root", default="./media/.benchmark", help="Root directory for temporary fixture")
     parser.add_argument("--timeout-sec", type=int, default=900, help="Timeout waiting for scan completion")
     parser.add_argument("--poll-interval", type=float, default=1.0, help="Task polling interval in seconds")
