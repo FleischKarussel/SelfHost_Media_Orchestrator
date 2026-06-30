@@ -1,0 +1,22 @@
+services:
+  orchestrator:
+    image: selfhost-media-orchestrator:local
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./config:/config
+      - ./media:/media
+      - ./data:/data
+    environment:
+      - PUID=${PUID:-1000}
+      - PGID=${PGID:-1000}
+      - CONFIG_DIR=/config
+      - MEDIA_DIR=/media
+      - DATABASE_DIR=/data
+      - TZ=${TZ:-UTC}
+      - TMDB_API_KEY=${TMDB_API_KEY:-}
+      - OMDB_API_KEY=${OMDB_API_KEY:-}
+    restart: unless-stopped

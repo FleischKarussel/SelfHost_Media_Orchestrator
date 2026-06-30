@@ -1,14 +1,10 @@
 import os
-import time
 import threading
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from sqlalchemy.orm import Session
-from backend.core.db import SessionLocal
 from backend.models.media import Library, Movie, MovieFile, TVShow, Season, Episode
 from backend.services.parser import parse_filename
-from backend.services.mediainfo import extract_media_info
-from backend.services.nfo_reader import NFOReader
 from backend.core.progress import active_scans
 from backend.core.task_manager import update_task
 
@@ -27,7 +23,8 @@ class ScannerService:
     def __init__(self, db: Session):
         self.db = db
         self.db_lock = threading.Lock()
-        self.max_workers = 4  # Safe default for mixed HDD/SSD/NAS environments
+        self.max_workers = min(max((os.cpu_count() or 4), 2), 8)
+        self.commit_batch_size = 50
 
     def scan_library(self, library_id: int, task_id: str = None):
         lib = self.db.query(Library).filter(Library.id == library_id).first()
@@ -86,51 +83,57 @@ class ScannerService:
         total_new = len(files_to_process)
         if total_new == 0:
             print("[Scanner] No new files found.")
-            if task_id: update_task(task_id, status="completed", message="Scan complete (no new files)")
+            if task_id: update_task(task_id, status="done", message="Scan complete (no new files)")
             return {"status": "success", "files_processed": 0, "movie_ids": list(processed_movie_ids), "show_ids": list(processed_show_ids)}
 
         active_scans[library_id] = {"total": total_new, "current": 0, "status": "processing"}
-        print(f"[Scanner] Found {total_new} new files. Gathering metadata in parallel...")
+        print(f"[Scanner] Found {total_new} new files. Processing in parallel batches...")
 
-        # 3. Phase 1: Gather Metadata (Parallel)
-        gathered_data = []
+        # 3. Phase 1 + 2: gather metadata in parallel and register in bounded batches
+        pending_items = []
+        processed_count = 0
+
+        def flush_pending(final: bool = False):
+            nonlocal processed_count
+            if not pending_items:
+                return
+
+            for f_path, f_name, parsed, size_bytes in pending_items:
+                if lib.type == 'tv' or (lib.type != 'movie' and parsed.is_tv):
+                    sid = self._register_tv_sequential(lib, f_path, f_name, parsed, size_bytes, title_to_show)
+                    processed_show_ids.add(sid)
+                else:
+                    mid = self._register_movie_sequential(lib, f_path, f_name, parsed, size_bytes, title_to_movie)
+                    processed_movie_ids.add(mid)
+
+            processed_count += len(pending_items)
+            active_scans[library_id]["current"] = processed_count
+            progress_msg = f"Registering: {processed_count}/{total_new}..."
+            if task_id:
+                update_task(task_id, progress=processed_count, total=total_new, message=progress_msg, db=self.db)
+            else:
+                self.db.commit()
+
+            if final or processed_count % self.commit_batch_size == 0:
+                print(f"[Scanner] Registered {processed_count}/{total_new}...")
+
+            pending_items.clear()
+
         with ThreadPoolExecutor(max_workers=self.max_workers) as executor:
             futures = [executor.submit(self._gather_metadata_worker, f_path, f_name) for f_path, f_name in files_to_process]
             for future in as_completed(futures):
-                gathered_data.append(future.result())
-                if len(gathered_data) % 50 == 0:
-                    print(f"[Scanner] Gathered {len(gathered_data)}/{total_new}...")
+                pending_items.append(future.result())
+                if len(pending_items) >= self.commit_batch_size:
+                    flush_pending()
 
-        # 4. Phase 2: Batch Registration (Sequential & Atomic)
-        print(f"[Scanner] Registering {total_new} items to database in batches of 50...")
-        for i, item in enumerate(gathered_data):
-            f_path, f_name, parsed, size_bytes = item
-            
-            if lib.type == 'tv' or (lib.type != 'movie' and parsed.is_tv):
-                sid = self._register_tv_sequential(lib, f_path, f_name, parsed, size_bytes, title_to_show)
-                processed_show_ids.add(sid)
-            else:
-                mid = self._register_movie_sequential(lib, f_path, f_name, parsed, size_bytes, title_to_movie)
-                processed_movie_ids.add(mid)
-            
-            # Commit in smaller batches (e.g. 50 items) to "breathe" the DB
-            # and let the Task Manager update the persistent status table.
-            if (i + 1) % 50 == 0 or (i + 1) == total_new:
-                active_scans[library_id]["current"] = i + 1
-                if task_id:
-                    # Pass self.db to update_task so it uses the same transaction
-                    update_task(task_id, progress=i + 1, total=total_new, 
-                                message=f"Registering: {i + 1}/{total_new}...", db=self.db)
-                else:
-                    self.db.commit()
-                print(f"[Scanner] Registered {i + 1}/{total_new}...")
+        flush_pending(final=True)
 
         # Final commit happens inside the last batch check
         print("[Scanner] Registration phase complete.")
 
         active_scans[library_id]["status"] = "done"
         if task_id: 
-            update_task(task_id, status="completed", message="Scan complete", db=self.db)
+            update_task(task_id, status="done", message="Scan complete", db=self.db)
         
         return {
             "status": "success", 

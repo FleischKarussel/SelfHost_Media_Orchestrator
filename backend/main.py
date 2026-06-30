@@ -1,9 +1,9 @@
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
-from backend.core.db import engine, Base, run_migrations, SessionLocal
+from backend.core.db import run_migrations, SessionLocal
 from backend.api import movies, libraries, tvshows
 from backend.api import (
     settings_api,
@@ -18,17 +18,14 @@ import threading
 from backend.services.cleanup import CleanupService
 from backend.core.task_manager import sanitize_tasks_on_startup
 
-# Create tables for MVP
-Base.metadata.create_all(bind=engine)
-# Run incremental column migrations on existing DB
-run_migrations()
-# Sanitize any stuck tasks from a previous crash/reload
-sanitize_tasks_on_startup()
-
 app = FastAPI(title="SelfHost Media Orchestrator API", version="1.0.0", strict_slashes=False)
 
 @app.on_event("startup")
 async def startup_event():
+    # Ensure schema and task state are ready before serving requests.
+    run_migrations()
+    sanitize_tasks_on_startup()
+
     # Run a one-time orphan purge in the background when server starts
     def run_purge():
         db = SessionLocal()
@@ -74,7 +71,7 @@ if os.path.exists("frontend/dist"):
     async def serve_frontend(full_path: str):
         # Prevent API routes from falling through to the frontend index.html parser if they 404
         if full_path.startswith("api/"):
-            return {"error": "Not Found"}
+            raise HTTPException(status_code=404, detail="Not Found")
             
         # Serve specific file if it exists, else serve index.html for SPA routing
         target_path = os.path.join("frontend/dist", full_path)

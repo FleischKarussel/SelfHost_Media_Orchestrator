@@ -57,6 +57,25 @@ cd SelfHost_Media_Orchestrator
 docker-compose up -d
 ```
 
+### 4. Build and Run a Local Image
+Use the local compose file to build a local image and run from that image.
+
+```bash
+# Build local image with current source changes
+docker build -t selfhost-media-orchestrator:local -f docker/Dockerfile .
+
+# Run using the local image
+docker compose -f docker-compose.local.yml up -d --build
+```
+
+### 5. Run a Scan Benchmark
+The benchmark script creates synthetic media files, triggers a scan through the API,
+waits for task completion, and reports files/sec.
+
+```bash
+python3 scripts/benchmark_scan.py --api-base http://localhost:8000 --files 500 --output-json ./benchmark-result.json
+```
+
 ## Configuration
 The application works out-of-the-box. To enable metadata scraping, add your API keys in the **Settings** tab within the UI or via environment variables in `docker-compose.yml`:
 - `TMDB_API_KEY`
